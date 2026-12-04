@@ -731,6 +731,8 @@ function changed() {
 async function flushSave() {
   clearTimeout(saveTimer);
   if (!dirty) return;
+  await BOOT;                          // 最新資料回來前先不存，避免舊資料蓋掉別台裝置剛存的
+  if (!dirty) return;
   dirty = false;
   const date = D.date;
   const bg = document.hidden;          // 切到相機或其他 App 時
@@ -759,7 +761,11 @@ async function loadDay(date) {
   catch (e) { $('foodGrid').innerHTML = '<p class="muted" style="color:#e2685e">讀取失敗：' + esc(e.message || e) + '</p>'; return; }
   if (CUR !== date) return;
   if (!r) { $('foodGrid').innerHTML = '<p class="muted" style="color:#e2685e">讀取失敗：伺服器沒有回傳資料，請重新整理</p>'; return; }
-  D = r.daily || { date: date };
+  applyDay(date, r);
+}
+function applyDay(date, r) {
+  CUR = date; $('date').value = date;
+  D = Object.assign({}, r.daily || { date: date });
   D.date = date;
   ['steps', 'exercise', 'note'].forEach(id => $(id).value = D[id] == null ? '' : D[id]);
   const sm = Math.round((Number(D.sleep) || 0) * 60);
@@ -1466,7 +1472,7 @@ function dailyHello() {
   try { localStorage.setItem('lastCheer', String(i)); } catch (e) {}
   const c = CHEERS[i], n = streak();
   const sub = n >= 2 ? `🔥 已連續記錄 ${n} 天，今天也一起加油！` : '今天也一起加油！';
-  setTimeout(() => celebrate(c[0], c[1], sub, 'float'), 500);
+  setTimeout(() => toast(c[0] + ' ' + c[1] + '　' + sub, 3500), 300);   // 小提示，不擋畫面
 }
 
 /* ---------- 放大看照片 ---------- */
@@ -1577,17 +1583,50 @@ window.addEventListener('unhandledrejection', e => showErr(String((e.reason && (
 window.addEventListener('beforeunload', () => { if (dirty) flushSave(); });
 document.addEventListener('visibilitychange', () => { if (document.hidden || dirty) flushSave(); });
 
-(async () => {
-  try { INIT = await run('getInit'); } catch (e) { showErr('初始資料讀取失敗：' + (e.message || e)); return; }
-  if (!INIT) { showErr('初始資料是空的（getInit 回傳 null），請把這個畫面截圖給 Claude'); return; }
+/* 先用這台手機上次存的資料把畫面畫出來，馬上可以輸入；雲端的最新資料回來後再更新 */
+let BUILT = false, CACHED_D = null, bootDone;
+const BOOT = new Promise(r => bootDone = r);
+function startWith(init, day, fresh) {
+  INIT = init;
   VISITS = INIT.visits; RX = INIT.rx; QS = INIT.questions; HIST = INIT.history;
   WEEK_START = visitWeekStart(INIT.today);
   $('vDate').value = INIT.today;
   $('heroDate').textContent = INIT.today + '（週' + WD[new Date(INIT.today + 'T00:00:00').getDay()] + '）';
   $('sheetLink').href = INIT.sheetUrl;
-  buildSegs(); updateAdvice(); resetRxForm(); renderQuestions();
-  loadDay(INIT.today);
-  dailyHello();
+  if (!BUILT) { buildSegs(); BUILT = true; }
+  updateAdvice(); resetRxForm(); renderQuestions();
+  if (!day) return loadDay(INIT.today);
+  if (!fresh) { CACHED_D = JSON.stringify(day.daily || {}); return applyDay(INIT.today, day); }
+  if (CUR && CUR !== INIT.today) return;              // 已經切到別天就不動
+  // 換成雲端最新資料；剛剛在畫面上改過的欄位保留你改的
+  const old = CACHED_D ? JSON.parse(CACHED_D) : {};
+  const merged = Object.assign({ date: INIT.today }, day.daily || {});
+  if (CUR) Object.keys(D).forEach(k => { if (JSON.stringify(D[k]) !== JSON.stringify(old[k])) merged[k] = D[k]; });
+  const ids = {}; (day.foods || []).forEach(f => ids[f.id] = 1);
+  const foods = (day.foods || []).concat(CUR ? FOODS.filter(f => !ids[f.id] && f.date === INIT.today) : []);
+  applyDay(INIT.today, { daily: (day.daily || CUR) ? merged : null, foods });
+  if (!day.daily && !dirty) $('savedAt').textContent = '';
+}
+(async () => {
+  const today = fmt(new Date());
+  let cache = null;
+  try { cache = JSON.parse(localStorage.getItem('bootCache') || 'null'); } catch (e) {}
+  const useCache = !!(cache && cache.init && cache.day && cache.init.today === today);
+  if (useCache) {
+    try { startWith(cache.init, cache.day, false); dailyHello(); } catch (e) { console.warn(e); }
+  }
+  // 兩個請求同時送出，不用一個等一個
+  const pInit = run('getInit'), pDay = run('getDay', today).catch(() => null);
+  let init, day;
+  try { init = await pInit; } catch (e) { bootDone(); if (!useCache) showErr('初始資料讀取失敗：' + (e.message || e)); return; }
+  if (!init) { bootDone(); if (!useCache) showErr('初始資料是空的（getInit 回傳 null），請把這個畫面截圖給 Claude'); return; }
+  day = await pDay;
+  if (day && init.today !== today) day = null;        // 手機和雲端日期對不上就重新讀
+  try { localStorage.setItem('bootCache', JSON.stringify({ init, day })); } catch (e) {}
+  startWith(init, day, true);
+  bootDone();
+  if (dirty) changed();
+  if (!useCache) dailyHello();
 })();
 </script>
 </body>
