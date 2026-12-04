@@ -1472,7 +1472,7 @@ function dailyHello() {
   try { localStorage.setItem('lastCheer', String(i)); } catch (e) {}
   const c = CHEERS[i], n = streak();
   const sub = n >= 2 ? `🔥 已連續記錄 ${n} 天，今天也一起加油！` : '今天也一起加油！';
-  setTimeout(() => toast(c[0] + ' ' + c[1] + '　' + sub, 3500), 300);   // 小提示，不擋畫面
+  setTimeout(() => celebrate(c[0], c[1], sub, 'float'), 500);
 }
 
 /* ---------- 放大看照片 ---------- */
